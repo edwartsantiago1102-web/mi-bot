@@ -1,4 +1,4 @@
-const { default: makeWASocket, useMultiFileAuthState, downloadMediaMessage, DisconnectReason } = require("@whiskeysockets/baileys")
+const { default: makeWASocket, useMultiFileAuthState, downloadMediaMessage, DisconnectReason, fetchLatestBaileysVersion } = require("@whiskeysockets/baileys")
 const { Sticker } = require("wa-sticker-formatter")
 const P = require("pino")
 const express = require("express")
@@ -88,17 +88,43 @@ async function crearStickerVideo(tmpIn, tmpOut, autor) {
 }
 
 // ================== BOT ==================
+let sockActual = null
+
 async function start() {
+  // Cierra el socket anterior para no tener dos conexiones a la vez
+  if (sockActual) {
+    try { sockActual.ev.removeAllListeners(); sockActual.end(undefined) } catch {}
+  }
+
   const { state, saveCreds } = await useMultiFileAuthState("auth")
-  const sock = makeWASocket({ auth: state, logger: silentLogger, browser: ["Joseph v2.5", "Chrome", "1.0"] })
+
+  // Pide la versión actual de WhatsApp Web (evita el rechazo por versión vieja)
+  let version
+  try {
+    const v = await fetchLatestBaileysVersion()
+    version = v.version
+    console.log("Versión de WhatsApp Web:", version.join("."))
+  } catch (e) {
+    console.log("No pude obtener la versión, uso la de la librería:", e.message)
+  }
+
+  const sock = makeWASocket({
+    auth: state,
+    logger: silentLogger,
+    browser: ["Joseph v2.5", "Chrome", "1.0"],
+    ...(version ? { version } : {})
+  })
+  sockActual = sock
   sock.ev.on("creds.update", saveCreds)
   sock.ev.on("connection.update", async (u) => {
     const { connection, lastDisconnect, qr } = u
-    if (qr) latestQR = qr
+    if (qr) { latestQR = qr; console.log("📱 QR listo: abre la web del bot y escanéalo") }
     if (connection === "open") { isConnected = true; latestQR = null; console.log("✅ CONECTADO") }
     if (connection === "close") {
+      if (sock !== sockActual) return
       isConnected = false
       const code = lastDisconnect?.error?.output?.statusCode
+      console.log("Conexión cerrada. Código:", code, "-", lastDisconnect?.error?.message)
       if (code === DisconnectReason.loggedOut) {
         fs.rmSync("auth", { recursive: true, force: true })
         setTimeout(start, 1000)
